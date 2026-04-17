@@ -1,0 +1,261 @@
+# Surge MCP 服务器项目分析
+
+## 1. 项目概述
+
+### 1.1 项目作用
+
+本项目是一个基于 Model Context Protocol (MCP) 的 Surge.sh 部署服务器，主要用于通过 MCP 协议与 Surge.sh 服务进行交互，提供以下核心功能：
+
+- **Surge.sh 账户登录**：支持通过邮箱和密码登录 Surge.sh 账户
+- **项目部署**：将本地目录部署到 Surge.sh 平台，自动生成随机域名
+- **依赖管理**：自动检查并安装必要的依赖项（如 surge CLI 和 expect）
+
+### 1.2 技术栈
+
+| 技术/依赖 | 版本 | 用途 |
+|---------|------|------|
+| TypeScript | ^5.3.3 | 主要开发语言 |
+| Node.js | - | 运行环境 |
+| @modelcontextprotocol/sdk | 0.6.0 | MCP 协议实现 |
+| dotenv | ^16.4.7 | 环境变量管理 |
+| node-fetch | ^3.3.2 | HTTP 请求处理 |
+| surge | - | Surge.sh 命令行工具 |
+| expect | - | 自动化交互式命令 |
+
+## 2. 项目结构
+
+```
+surge-mcp-server/
+├── build/             # 编译输出目录
+│   └── index.js       # 编译后的可执行文件
+├── src/               # 源代码目录
+│   └── index.ts       # 主入口文件
+├── .gitignore         # Git 忽略配置
+├── README.md          # 项目说明文档
+├── package-lock.json  # 依赖锁定文件
+├── package.json       # 项目配置文件
+└── tsconfig.json      # TypeScript 配置文件
+```
+
+## 3. 启动入口与执行流程
+
+### 3.1 启动入口
+
+- **主入口文件**：`src/index.ts`
+- **编译后入口**：`build/index.js`
+- **执行方式**：
+  - 本地开发：`node build/index.js`
+  - 全局安装：`npx @xhy/mcp-surge-server`
+
+### 3.2 执行流程
+
+1. **加载环境变量**：通过 `dotenv` 加载 `.env` 文件中的环境变量
+2. **检查依赖**：调用 `checkAndInstallDependencies()` 检查并安装必要的依赖项
+3. **创建服务器实例**：实例化 `SurgeServer` 类
+4. **启动服务器**：调用 `server.run()` 启动 MCP 服务器
+5. **连接传输层**：使用 `StdioServerTransport` 创建标准输入输出传输层
+6. **等待工具调用**：服务器监听并处理 MCP 工具调用请求
+
+## 4. 接口与访问链路
+
+### 4.1 MCP 工具接口
+
+| 工具名称 | 描述 | 参数 | 成功返回 |
+|---------|------|------|--------|
+| `surge_login` | 登录到 Surge.sh 账户 | email: string (邮箱)<br>password: string (密码) | `{"content": [{"type": "text", "text": "成功登录到 Surge"}]}` |
+| `surge_deploy` | 部署项目到 Surge.sh | directory: string (目录路径) | `{"content": [{"type": "text", "text": "成功部署到: https://[随机域名].surge.sh"}]}` |
+
+### 4.2 访问链路
+
+1. **客户端发起工具列表请求**：
+   - 客户端 → MCP 服务器 → `ListToolsRequestSchema` 处理器 → 返回工具列表
+
+2. **客户端调用登录工具**：
+   - 客户端 → MCP 服务器 → `CallToolRequestSchema` 处理器 → `handleSurgeLogin()` → 执行登录流程 → 返回登录结果
+
+3. **客户端调用部署工具**：
+   - 客户端 → MCP 服务器 → `CallToolRequestSchema` 处理器 → `handleSurgeDeploy()` → 执行部署流程 → 返回部署结果
+
+## 5. 整体架构设计
+
+### 5.1 核心组件
+
+1. **SurgeServer 类**：
+   - 封装 MCP 服务器实例
+   - 管理 Surge 配置信息
+   - 处理工具调用请求
+   - 提供错误处理机制
+
+2. **工具处理器**：
+   - `ListToolsRequestSchema` 处理器：返回可用工具列表
+   - `CallToolRequestSchema` 处理器：根据工具名称分发到对应的处理函数
+
+3. **辅助函数**：
+   - `execPromise()`：执行命令行命令并返回结果
+   - `spawnPromise()`：执行命令并获取实时输出
+   - `commandExists()`：检查命令是否存在
+   - `checkAndInstallDependencies()`：检查并安装依赖项
+   - `generateRandomString()`：生成随机字符串用于创建域名
+
+### 5.2 登录流程
+
+1. 接收登录参数（邮箱和密码）
+2. 尝试使用 expect 进行交互式登录
+3. 如果 expect 不可用，回退到 .netrc 文件方式
+4. 验证登录是否成功（使用 `surge whoami` 命令）
+5. 恢复原始 .netrc 文件（如果存在）
+6. 返回登录结果
+
+### 5.3 部署流程
+
+1. 验证用户是否已登录
+2. 检查部署目录是否存在且为目录
+3. 生成随机子域名
+4. 执行部署命令（`surge --project [目录] --domain [域名]`）
+5. 检查部署是否成功
+6. 返回部署结果和访问 URL
+
+## 6. 关键技术实现
+
+### 6.1 MCP 协议集成
+
+项目使用 `@modelcontextprotocol/sdk` 实现 MCP 协议，主要包括：
+
+- `Server` 类：创建 MCP 服务器实例
+- `StdioServerTransport` 类：通过标准输入输出与客户端通信
+- 请求处理器：处理工具列表请求和工具调用请求
+
+### 6.2 依赖管理
+
+项目实现了自动依赖检查和安装功能：
+
+- 检查 surge CLI 是否安装，如未安装则通过 npm 全局安装
+- 检查 expect 命令是否安装，根据不同操作系统尝试使用不同包管理器安装
+
+### 6.3 登录认证
+
+项目支持两种登录方式：
+
+1. **交互式登录**：使用 expect 自动化输入邮箱和密码
+2. **.netrc 文件**：将凭据写入 .netrc 文件，然后验证登录
+
+### 6.4 错误处理
+
+项目实现了完善的错误处理机制：
+
+- 定义了类型守卫函数 `isErrorWithMessage()` 用于安全处理错误
+- 实现了 `getErrorMessage()` 函数统一获取错误信息
+- 使用 `McpError` 类返回标准化的错误响应
+- 捕获并处理各种异常情况，确保服务器稳定运行
+
+## 7. 部署与使用
+
+### 7.1 安装
+
+```bash
+# 本地安装
+cd your-project
+npm install ../surge-auto
+```
+
+### 7.2 构建
+
+```bash
+# 克隆仓库
+git clone https://github.com/Ljjgz110110/surge-auto
+cd surge-auto
+
+# 安装依赖
+npm install
+
+# 构建项目
+npm run build
+```
+
+### 7.3 使用示例
+
+1. **启动服务器**：
+   ```bash
+   node build/index.js
+   ```
+
+2. **调用登录工具**：
+   ```json
+   {
+     "jsonrpc": "2.0",
+     "id": "1",
+     "method": "callTool",
+     "params": {
+       "name": "surge_login",
+       "arguments": {
+         "email": "your-email@example.com",
+         "password": "your-password"
+       }
+     }
+   }
+   ```
+
+3. **调用部署工具**：
+   ```json
+   {
+     "jsonrpc": "2.0",
+     "id": "2",
+     "method": "callTool",
+     "params": {
+       "name": "surge_deploy",
+       "arguments": {
+         "directory": "/path/to/your/project"
+       }
+     }
+   }
+   ```
+
+## 8. 总结与亮点
+
+### 8.1 项目亮点
+
+1. **基于 MCP 协议**：使用 Model Context Protocol 实现标准化的工具调用接口
+2. **自动依赖管理**：自动检查并安装必要的依赖项，简化用户使用流程
+3. **多登录方式**：支持交互式登录和 .netrc 文件两种登录方式，提高兼容性
+4. **完善的错误处理**：实现了全面的错误处理机制，确保服务稳定运行
+5. **随机域名生成**：自动生成随机子域名，避免域名冲突
+6. **跨平台支持**：针对不同操作系统提供不同的依赖安装方案
+
+### 8.2 应用场景
+
+- **CI/CD 流程**：集成到持续集成/持续部署流程中，自动部署静态网站
+- **开发环境**：快速部署开发中的静态网站进行测试
+- **演示环境**：为临时演示创建快速部署的网站
+- **MCP 生态**：作为 MCP 工具的一部分，与其他 MCP 工具配合使用
+
+### 8.3 未来发展方向
+
+1. **支持自定义域名**：允许用户指定自定义域名进行部署
+2. **部署状态监控**：添加部署状态监控和通知功能
+3. **多环境部署**：支持部署到不同环境（开发、测试、生产）
+4. **部署历史管理**：记录部署历史，支持回滚操作
+5. **集成更多云服务**：扩展支持其他静态网站托管服务
+
+## 9. 代码质量评估
+
+### 9.1 优点
+
+- **代码结构清晰**：采用类结构设计，职责分明
+- **类型安全**：使用 TypeScript 确保类型安全
+- **错误处理完善**：实现了全面的错误处理机制
+- **注释详细**：代码中包含详细的注释，提高可维护性
+- **跨平台兼容**：针对不同操作系统提供不同的实现方案
+
+### 9.2 改进空间
+
+- **测试覆盖**：可以添加单元测试和集成测试，提高代码质量
+- **配置管理**：可以使用更完善的配置管理方案，如配置文件或环境变量
+- **日志管理**：可以实现更完善的日志管理系统，方便问题排查
+- **性能优化**：可以优化命令执行和文件操作的性能
+- **安全性**：可以加强密码处理和存储的安全性
+
+## 10. 结论
+
+Surge MCP 服务器是一个基于 Model Context Protocol 的 Surge.sh 部署工具，通过标准化的接口提供了简单易用的 Surge.sh 登录和部署功能。它具有自动依赖管理、多登录方式支持、完善的错误处理等特点，适用于 CI/CD 流程、开发环境测试和临时演示等场景。
+
+该项目展示了如何使用 MCP 协议构建工具服务，为开发者提供了一个参考实现。通过不断改进和扩展，可以进一步提升其功能和性能，为用户提供更优质的服务。
